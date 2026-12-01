@@ -21,7 +21,7 @@ FIGURE_TOOLS = {
     "face_detection", "face_detection_webcam", "eigenface_builder", "face_recognition",
     "recognition_accuracy", "bow_codebook", "bow_histogram", "bow_classify",
     "yolo_detection", "coco_to_yolo", "yolo_training", "yolo_ground_truth", "cnn_training",
-    "cnn_classify", "feature_projection",
+    "cnn_classify", "feature_projection", "clip_zero_shot",
 }
 
 

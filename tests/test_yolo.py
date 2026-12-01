@@ -9,6 +9,7 @@ model from scratch on a synthetic dataset, on the CPU, in a few seconds.
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -416,6 +417,50 @@ class TrainingTests(unittest.TestCase):
         self.assertTrue(job.outcome.stopped_early)
         self.assertEqual(job.outcome.epochs_done, 1)
         self.assertTrue(job.outcome.best.is_file())
+
+
+class TrainedModelLookupTests(unittest.TestCase):
+    """Finding trained weights on disk, and refusing a model trained on other classes."""
+
+    def test_find_trained_weights_picks_newest_best_pt(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(yd.find_trained_weights(root))
+            old = root / "ds" / "runs" / "a" / "weights" / "best.pt"
+            new = root / "ds" / "runs" / "b" / "weights" / "best.pt"
+            for index, path in enumerate((old, new)):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"x")
+                os.utime(path, (1000 + index, 1000 + index))
+            self.assertEqual(yd.find_trained_weights(root), new)
+            self.assertIsNone(yd.find_trained_weights(root / "missing"))
+
+    @NEEDS_YAML
+    def test_dataset_names_for_reads_the_enclosing_data_yaml(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data.yaml").write_text("train: train/images\nnames: ['PC', 'RBC', 'WBC']\n")
+            labels = root / "test" / "labels" / "x.txt"
+            labels.parent.mkdir(parents=True)
+            labels.write_text("1 0.5 0.5 0.1 0.1\n")
+            self.assertEqual(yd.dataset_names_for(labels), ["PC", "RBC", "WBC"])
+
+    def test_check_model_matches(self) -> None:
+        cells = ["PC", "RBC", "WBC"]
+        yd.check_model_matches(cells, cells, Path("best.pt"))
+        yd.check_model_matches(["person", "bicycle"], None, Path("yolo11n.pt"))  # nothing to compare
+        coco = ["person", "bicycle", "car", "motorcycle", "airplane", "bus", "train"] + ["x"] * 73
+        with self.assertRaisesRegex(ValueError, r"(?s)yolo11n\.pt detects person.*80 classes.*PC, RBC, WBC"):
+            yd.check_model_matches(coco, cells, Path("yolo11n.pt"))
+
+    def test_check_labels_match_image(self) -> None:
+        yd.check_labels_match_image(Path("ds/test/labels/a_jpg.rf.1.txt"), Path("ds/test/images/a_jpg.rf.1.jpg"))
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            yd.check_labels_match_image(Path("ds/test/labels/b.txt"), Path("ds/test/images/a.jpg"))
+
+    def test_short_name(self) -> None:
+        self.assertEqual(yd.short_name("bus.jpg"), "bus.jpg")
+        self.assertEqual(yd.short_name("0e7d7e94-bb72-5813_jpg.rf.ab11.jpg"), "0e7d7e94-bb7….jpg")
 
 
 if __name__ == "__main__":
