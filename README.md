@@ -166,6 +166,49 @@ With ViT-B/32 the slide's examples reproduce exactly: two cats 0.76 (three
 cats 0.21), and coffee 0.93 (tea 0.06) with `a photo of a {}.`. Loading takes
 about 5 s on Apple MPS, and classifying again is near-instant.
 
+## Segmentation tools (Set 11.1): U-Net on TrayDataset
+
+The two **Segmentation** tools follow the course notebook
+`unet_tray_food_segmentation.ipynb`: a small U-Net (482,737 parameters) that
+marks the **food** pixels on photos of hospital meal trays. They use PyTorch
+(see `requirements.txt`).
+
+1. **U-Net training** ("train a model and save") reads TrayDataset at
+   128×208, trains with the notebook's settings (Adam 1e-3, batch 16, 15
+   epochs, BCE + (1 − soft Dice), random horizontal flips), keeps the epoch
+   with the best validation Dice, scores the 8 test trays once and saves
+   `model.pt` and `passport.json` to `data/tray/models/unet_food/`. The
+   passport records the dataset sizes, the validation trays, the class rule,
+   the input size and scaling, the history, the kept epoch and the test Dice.
+2. **U-Net segmentation** ("load a model and test") segments the open image
+   and shows the original, the segmentation mask, the mask over the image and
+   the food probability. For a dataset photo (`…/XTest/x.jpg`) it finds the
+   mask (`…/yTest/x.png`) by itself and adds the ground truth, a map of
+   correct / false / missed pixels, and the image's Dice and IoU.
+
+**Data.** Unzip `TrayDataset.zip` from the Lab 10 materials into `data/tray/`
+(ignored by git), giving `data/tray/TrayDataset/XTrain`, `yTrain`, `XTest`,
+`yTest`. Masks hold a class index per pixel (`classes.csv`); as in the
+notebook, classes 5 and above count as food and 0–4 (background, tray,
+cutlery, form, straw) as not food.
+
+**Validation split.** The 1,241 training photos are 17 trays photographed 73
+times each, so the notebook's random 15% split puts photos of the same tray on
+both sides. The training tool holds out 3 whole trays instead (untick the box
+for the notebook's split). Measured on an Apple M3 Pro, 15 epochs, about 2.3
+min per run, seeds 42 and 0:
+
+| Validation | Validation Dice (kept epoch) | Test Dice (8 trays) |
+|---|---:|---:|
+| random 15% of photos (notebook) | 0.960, 0.957 | 0.943 ± 0.029, 0.934 ± 0.042 |
+| 3 whole trays held out (default) | 0.917, 0.913 | 0.933 ± 0.051, 0.930 ± 0.037 |
+
+With the random split the validation Dice sits about 0.02 above the test
+Dice; with held-out trays it does not. The test Dice is the same within noise
+either way and matches the notebook's 0.936 ± 0.042; with only 8 test trays its
+spread is large (per tray 0.81 to 0.98). The model knows trays only: on other
+photos it still marks "food".
+
 ## Course roadmap
 
 The shell is intentionally neutral about the algorithms. Possible tool modules  

@@ -36,6 +36,7 @@ from .bow import BowClassifyTool, BowHistogramTool, CodebookTool
 from .cnn_training import CnnTrainingTool
 from .cnn_classify import CnnClassifyTool
 from .cnn_features import CnnFeatureExtractionTool, FeatureProjectionTool
+from .unet_tools import UNetSegmentationTool, UNetTrainingTool
 from .yolo_detection import YoloDetectionTool, YoloGroundTruthTool
 from .yolo_training import CocoToYoloTool, YoloTrainingTool
 from .clip_zero_shot import ClipZeroShotTool
@@ -79,6 +80,8 @@ def build_tool_registry() -> ToolRegistry:
             CnnClassifyTool(),
             CnnFeatureExtractionTool(),
             FeatureProjectionTool(),
+            UNetTrainingTool(),
+            UNetSegmentationTool(),
             YoloDetectionTool(),
             CocoToYoloTool(),
             YoloTrainingTool(),
