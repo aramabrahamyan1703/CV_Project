@@ -33,14 +33,23 @@ import numpy as np
 from matplotlib import colormaps
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch, Rectangle
+from matplotlib.patches import Rectangle
 from PIL import Image
 
 from forensics_app.core import ImageDocument
 from .base import ForensicsTool, ToolResult
 from .face_recognition import to_figure_image
 from .param_dialog import FileChooser, IntField, ParamDialog, parse_int_fields
-from .yolo_data import Box, MatchResult, class_counts, label_path_for, match_boxes, read_yolo_labels
+from .yolo_data import (
+    DATA_YAML,
+    Box,
+    MatchResult,
+    class_counts,
+    label_path_for,
+    match_boxes,
+    read_data_yaml,
+    read_yolo_labels,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +83,67 @@ def last_weights() -> Path | None:
 def set_last_weights(path: Path | None) -> None:
     global _last_weights
     _last_weights = path
+
+
+def find_trained_weights(root: Path | None = None) -> Path | None:
+    """The newest ``best.pt`` a training run left under ``root`` (default ``data/``).
+
+    Training writes ``<dataset>/runs/<name>/weights/best.pt``; looking on disk
+    means the test tool still finds it after the app is restarted.
+    """
+    root = ROOT / "data" if root is None else root
+    found = [p for p in root.glob("**/runs/*/weights/best.pt") if p.is_file()] if root.is_dir() else []
+    return max(found, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def dataset_names_for(labels: Path) -> list[str] | None:
+    """The class names of the dataset a YOLO label file belongs to, if its data.yaml is found.
+
+    ``…/<dataset>/test/labels/x.txt`` is described by ``…/<dataset>/data.yaml``.
+    """
+    for folder in labels.resolve().parents:
+        candidate = folder / DATA_YAML
+        if candidate.is_file():
+            try:
+                return read_data_yaml(candidate)["names"]
+            except ValueError:
+                return None
+    return None
+
+
+def short_name(file_name: str, keep: int = 12) -> str:
+    """Roboflow's ``<uuid>_jpg.rf.<hash>.jpg`` names cut to ``0e7d7e94-bb7….jpg``."""
+    stem, suffix = Path(file_name).stem, Path(file_name).suffix
+    return file_name if len(stem) <= keep + 2 else f"{stem[:keep]}…{suffix}"
+
+
+def check_labels_match_image(labels: Path, image: Path) -> None:
+    """Raise ``ValueError`` unless ``labels`` is named after ``image`` (x.jpg ↔ x.txt).
+
+    Another image's label file draws boxes in the wrong places and makes a
+    good model look bad, and the long Roboflow names make that easy to do.
+    """
+    if labels.stem != image.stem:
+        raise ValueError(
+            f"The label file does not belong to this image:\n\n  image   {short_name(image.name, 24)}\n"
+            f"  labels  {short_name(labels.name, 24)}\n\n"
+            f"Choose {image.stem[:24]}….txt from the labels folder beside the images folder."
+        )
+
+
+def check_model_matches(model_names: list[str], dataset_names: list[str] | None, weights: Path) -> None:
+    """Raise ``ValueError`` when the model was not trained on the labels' classes.
+
+    A COCO model run against blood-cell labels would otherwise "find" cakes
+    and cups, and its class ids would be compared with unrelated label ids.
+    """
+    if dataset_names is None or list(model_names) == list(dataset_names):
+        return
+    shown = ", ".join(model_names[:6]) + (f", … ({len(model_names)} classes)" if len(model_names) > 6 else "")
+    raise ValueError(
+        f"{weights.name} detects {shown},\nbut these labels are {', '.join(dataset_names)}.\n\n"
+        "Choose weights trained on this dataset (YOLO training writes runs/…/weights/best.pt)."
+    )
 
 
 def ultralytics_available() -> bool:
@@ -215,6 +285,34 @@ def draw_boxes_on_axis(axis, boxes: list[Box], names: list[str], unmatched: set[
         )
 
 
+ERROR_COLOUR = (0.86, 0.08, 0.24)  # crimson: missed and false boxes
+
+
+def _draw_checked_boxes(
+    axis, boxes: list[Box], names: list[str], wrong: set[int], *, scores: bool, label_all: bool = False
+) -> None:
+    """Correct boxes thin in their class colour; ``wrong`` ones red, dashed and labelled.
+
+    Labelling only the mistakes keeps a crowded slide of cells readable: the
+    class of a correct box is its colour (see the legend).
+    """
+    for index, box in enumerate(boxes):
+        bad = index in wrong
+        colour = ERROR_COLOUR if bad else _mpl_colour(box.class_id)
+        axis.add_patch(
+            Rectangle(
+                (box.x1, box.y1), box.width, box.height, fill=False, edgecolor=colour,
+                linewidth=1.8 if bad else 1.1, linestyle="--" if bad else "-", alpha=1.0 if bad else 0.9,
+            )
+        )
+        if bad or label_all:
+            text = label_for(box, names) + (f" {box.score:.2f}" if scores else "")
+            axis.text(
+                box.x1 + 1, box.y1 + 1, text, fontsize=5.5, color="white", va="top", ha="left",
+                bbox={"facecolor": colour, "edgecolor": "none", "pad": 0.6, "alpha": 0.85},
+            )
+
+
 def render_comparison(
     image: Image.Image,
     predictions: list[Box],
@@ -232,36 +330,39 @@ def render_comparison(
     rgb = np.asarray(image.convert("RGB"))
     height, width = rgb.shape[:2]
     panels = 1 if truth is None else 2
-    panel_w = 5.2
-    figure = Figure(figsize=(panel_w * panels, panel_w * height / width + 1.1), dpi=130, layout="constrained")
+    panel_w = 5.4
+    figure = Figure(figsize=(panel_w * panels, panel_w * height / width + 1.2), dpi=140, layout="constrained")
     axes = np.atleast_1d(figure.subplots(1, panels))
     if truth is not None:
         missed = set(match.missed) if match else set()
         axes[0].imshow(rgb)
-        draw_boxes_on_axis(axes[0], truth, names, missed, scores=False)
-        axes[0].set_title(f"Ground truth ({len(truth)}): {class_counts(truth, names)}", fontsize=9)
+        _draw_checked_boxes(axes[0], truth, names, missed, scores=False)
+        axes[0].set_title(f"Ground truth: {len(truth)} ({class_counts(truth, names)})", fontsize=9)
     false_pos = set(match.false_positives) if match else set()
     axes[-1].imshow(rgb)
-    draw_boxes_on_axis(axes[-1], predictions, names, false_pos, scores=True)
-    heading = f"Prediction ({len(predictions)}): {class_counts(predictions, names)}"
-    if match is not None:
-        p, r = match.precision, match.recall
-        heading += (
-            f"\nIoU ≥ {iou_threshold:.2f}: {match.tp} correct · {len(match.false_positives)} false · "
-            f"{len(match.missed)} missed · P {'-' if p is None else f'{p:.2f}'} · "
-            f"R {'-' if r is None else f'{r:.2f}'}"
-        )
-    axes[-1].set_title(heading, fontsize=9)
+    _draw_checked_boxes(axes[-1], predictions, names, false_pos, scores=True, label_all=match is None)
+    axes[-1].set_title(f"Prediction: {len(predictions)} ({class_counts(predictions, names)})", fontsize=9)
     for axis in axes:
         axis.axis("off")
     used = sorted({b.class_id for b in predictions} | {b.class_id for b in (truth or [])})
-    handles: list = [Patch(color=_mpl_colour(i), label=names[i] if i < len(names) else str(i)) for i in used]
+    handles: list = [
+        Line2D([], [], color=_mpl_colour(i), linewidth=2, label=names[i] if i < len(names) else str(i)) for i in used
+    ]
     if match is not None:
-        handles.append(Line2D([], [], color="gray", linestyle="--", label="unmatched (missed / false)"))
+        handles.append(Line2D([], [], color=ERROR_COLOUR, linestyle="--", linewidth=2,
+                              label="missed (left) · false detection (right)"))
     if handles:
         figure.legend(handles=handles, loc="outside lower center", ncol=len(handles), fontsize=8, frameon=False)
-    if title:
-        figure.suptitle(title, fontsize=10)
+    heading = title
+    if match is not None:
+        p, r = match.precision, match.recall
+        heading += (
+            f"\n{match.tp} correct · {len(match.false_positives)} false · {len(match.missed)} missed  "
+            f"(IoU ≥ {iou_threshold:.2f})   Precision {'-' if p is None else f'{p:.2f}'} · "
+            f"Recall {'-' if r is None else f'{r:.2f}'}"
+        )
+    if heading:
+        figure.suptitle(heading.strip(), fontsize=10)
     return to_figure_image(figure)
 
 
@@ -423,7 +524,11 @@ class YoloGroundTruthTool(_YoloTool):
         if request is None:
             return None
         try:
+            if request.labels is not None and document.path is not None:
+                check_labels_match_image(request.labels, document.path)
             model = load_yolo(request.detect.weights)
+            if request.labels is not None:
+                check_model_matches(class_names(model), dataset_names_for(request.labels), request.detect.weights)
             started = time.perf_counter()
             predictions = detect(model, source, request.detect)
             elapsed = time.perf_counter() - started
@@ -436,15 +541,16 @@ class YoloGroundTruthTool(_YoloTool):
             return None
         names = class_names(model)
         match = match_boxes(predictions, truth, request.match_iou) if truth is not None else None
-        name = document.path.name if document.path is not None else "image"
+        name = short_name(document.path.name) if document.path is not None else "image"
         sheet = render_comparison(
             source, predictions, truth, names, match,
-            title=f"{name} · {request.detect.weights.parent.parent.name}/{request.detect.weights.name}",
+            title=f"{name} · model {request.detect.weights.name}",
             iou_threshold=request.match_iou,
         )
         details: dict[str, object] = {
             "Operation": self.title,
-            "Model": f"{request.detect.weights} ({', '.join(names)})",
+            "Model": f"{request.detect.weights.name} ({', '.join(names)})",
+            "Weights file": str(request.detect.weights),
             "Min. confidence": f"{request.detect.conf:.2f}",
             "Predicted": f"{len(predictions)}: {class_counts(predictions, names)}",
         }
@@ -489,7 +595,7 @@ class YoloGroundTruthTool(_YoloTool):
             "with the image's ground truth: …/images/x.jpg is labelled by …/labels/x.txt.",
             action="Test",
         )
-        initial = self._weights or last_weights()
+        initial = self._weights or last_weights() or find_trained_weights()
         chooser = weights_section(dialog, initial, "Choose trained YOLO weights (best.pt).")
         label_chooser = FileChooser(
             dialog,

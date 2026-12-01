@@ -23,7 +23,7 @@ OPEN_TYPES = [
 SAVE_TYPES = [("PNG image", "*.png"), ("JPEG image", "*.jpg"), ("TIFF image", "*.tiff")]
 
 SIDEBAR_WIDTH = 236
-INSPECTOR_WIDTH = 300
+INSPECTOR_WIDTH = 340
 
 
 def step_labels(
@@ -176,10 +176,26 @@ class MainWindow:
         inspector.pack_propagate(False)
 
         ttk.Label(inspector, text="Results", style="Heading.TLabel").pack(anchor="w", pady=(0, 6))
-        self.results = ttk.Treeview(inspector, columns=("value",), show="tree", selectmode="browse")
-        self.results.column("#0", width=120, minwidth=90, stretch=True)
-        self.results.column("value", width=150, minwidth=100, stretch=True)
-        self.results.pack(fill="both", expand=True)
+        # Columns fit their longest entry (see _show_details); a long value
+        # scrolls sideways, and the selected row is shown in full, wrapped, below.
+        table = ttk.Frame(inspector)
+        table.pack(fill="both", expand=True)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        self.results = ttk.Treeview(table, columns=("value",), show="tree", selectmode="browse")
+        self.results.column("#0", width=120, minwidth=60, stretch=False)
+        self.results.column("value", width=150, minwidth=60, stretch=True)
+        y_scroll = ttk.Scrollbar(table, orient="vertical", style="Slim.Vertical.TScrollbar", command=self.results.yview)
+        x_scroll = ttk.Scrollbar(table, orient="horizontal", command=self.results.xview)
+        self.results.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        self.results.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+        self.result_full = tk.StringVar(value="")
+        full = ttk.Label(inspector, textvariable=self.result_full, style="Hint.TLabel", justify="left")
+        full.pack(fill="x", pady=(6, 0))
+        inspector.bind("<Configure>", lambda event: full.configure(wraplength=max(120, event.width - 32)))
+        self.results.bind("<<TreeviewSelect>>", lambda _event: self._show_selected_result())
 
         ttk.Frame(inspector, style="Line.TFrame", height=1).pack(fill="x", pady=(10, 12))
         ttk.Label(inspector, text="Steps", style="Heading.TLabel").pack(anchor="w", pady=(0, 6))
@@ -375,8 +391,28 @@ class MainWindow:
     def _show_details(self, details: dict[str, object]) -> None:
         for item in self.results.get_children():
             self.results.delete(item)
-        for name, value in details.items():
-            self.results.insert("", "end", text=str(name), values=(str(value),))
+        self.result_full.set("")
+        rows = [(str(name), str(value)) for name, value in details.items()]
+        for name, value in rows:
+            self.results.insert("", "end", text=name, values=(value,))
+        # Fit each column to its longest entry so nothing is cut off: the name
+        # column stays that wide, the value column scrolls when it is longer
+        # than the panel, and both grow when the panel is dragged wider.
+        font = self.fonts.body
+        name_width = max((font.measure(name) for name, _ in rows), default=80) + 28
+        value_width = max((font.measure(value) for _, value in rows), default=120) + 20
+        self.results.column("#0", width=min(name_width, 220))
+        self.results.column("value", width=value_width, minwidth=value_width)
+
+    def _show_selected_result(self) -> None:
+        """The selected row in full, wrapped to the panel, e.g. a long model path."""
+        selected = self.results.selection()
+        if not selected:
+            self.result_full.set("")
+            return
+        item = self.results.item(selected[0])
+        values = item.get("values") or ("",)
+        self.result_full.set(f"{str(item['text']).strip()}: {values[0]}")
 
     def show_about(self) -> None:
         messagebox.showinfo(

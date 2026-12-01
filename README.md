@@ -132,6 +132,40 @@ On an Apple M1, one epoch over all 3,027 training images takes about 4
 minutes; fine-tuning for 5 epochs on 30 % of them (*Data used* = 30) reached
 mAP50 0.96 on the validation split.
 
+## Foundation models (Set 10): CLIP zero-shot classification
+
+**CLIP zero-shot** (10.1) classifies the current image into whatever classes
+you type, with no training. It follows the course notebook
+`CLIP_playground.ipynb` and uses Hugging Face `transformers` (in
+`requirements.txt`) with PyTorch. CLIP embeds the image and one sentence per
+class in the same space; the probabilities are the softmax of
+100 × cosine similarity.
+
+The class list takes any number of classes (2 to 200), one per line, and any
+text for each:
+
+```
+cat                                   → the template's sentence: "a photo of a cat."
+camera photo: a real photograph       → this sentence, as written
+AI-generated: an AI image | a render  → several sentences, averaged (prompt ensembling)
+```
+
+The template (default `a photo of a {}.`) applies to lines without a colon; it
+may also hold several templates separated by `|`. *Example* fills in the
+notebook's cases: animals, counting cats, drinks, picture style, prompt
+ensembling, and an image-origin classifier for this app. The figure shows the
+image, the 224×224 centre crop CLIP actually sees, and every class's
+probability. The details list each class's sentences and raw cosine
+similarity. Unlike the probabilities, the similarity doesn't depend on the
+other classes, so it helps when none of the classes fits.
+
+Choose ViT-B/32 (default, about 600 MB) or ViT-L/14 (about 1.7 GB, the
+notebook's Exercise 2). Each is downloaded once into the Hugging Face cache
+(`~/.cache/huggingface`) on first use and stays in memory while the app runs.
+With ViT-B/32 the slide's examples reproduce exactly: two cats 0.76 (three
+cats 0.21), and coffee 0.93 (tea 0.06) with `a photo of a {}.`. Loading takes
+about 5 s on Apple MPS, and classifying again is near-instant.
+
 ## Course roadmap
 
 The shell is intentionally neutral about the algorithms. Possible tool modules  
